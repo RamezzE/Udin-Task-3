@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <title>Letter Tapper</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+        :root {
+            --bg: #0b1020;
+            --fg: #e7eefc;
+            --muted: #93a2c8;
+            --accent: #6ea8fe;
+            --win: #22c55e;
+            --lose: #ef4444;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--fg);
+            display: grid;
+            place-items: center;
+            min-height: 100vh;
+        }
+
+        .wrap {
+            width: min(900px, 92vw);
+        }
+
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 1rem;
+            margin: 1rem 0 0.5rem;
+            color: var(--muted);
+            font-size: 0.95rem;
+        }
+
+        .pill {
+            padding: .3rem .6rem;
+            border: 1px solid #223055;
+            border-radius: 999px;
+        }
+
+        .stage {
+            margin-top: .75rem;
+            padding: 1.25rem;
+            border: 1px solid #1b2646;
+            border-radius: 16px;
+            background: linear-gradient(180deg, rgba(20, 28, 56, .7), rgba(11, 16, 32, .6));
+            text-align: center;
+        }
+
+        .status {
+            font-size: 1.1rem;
+            color: var(--muted);
+            margin-top: .25rem;
+            min-height: 1.5rem;
+        }
+
+        .letter {
+            font-size: clamp(64px, 20vw, 160px);
+            font-weight: 900;
+            letter-spacing: .1em;
+            margin: .25rem 0 1rem;
+        }
+
+        .timer {
+            font-variant-numeric: tabular-nums;
+            font-size: 1.4rem;
+        }
+
+        .tap {
+            margin: 1rem auto 0;
+            font-size: clamp(28px, 4vw, 40px);
+            font-weight: 800;
+            padding: .8rem 1.2rem;
+            border-radius: 14px;
+            border: 2px solid #3758a5;
+            background: #0f1731;
+            color: var(--fg);
+            cursor: pointer;
+            user-select: none;
+            width: min(420px, 90%);
+        }
+
+        .tap[disabled] {
+            opacity: .5;
+            cursor: not-allowed;
+        }
+
+        .counts {
+            margin-top: .75rem;
+            color: var(--muted);
+        }
+
+        .overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, .55);
+            display: none;
+            place-items: center;
+        }
+
+        .card {
+            background: #0d152e;
+            border: 1px solid #1b2646;
+            border-radius: 16px;
+            padding: 1.2rem 1.4rem;
+            min-width: min(520px, 92vw);
+            text-align: center;
+        }
+
+        .title {
+            font-size: 2rem;
+            margin: .1rem 0 .6rem;
+        }
+
+        .title.win {
+            color: var(--win);
+        }
+
+        .title.lose {
+            color: var(--lose);
+        }
+
+        .sub {
+            color: var(--muted);
+            margin-bottom: .2rem;
+        }
+
+        .small {
+            color: var(--muted);
+            font-size: .95rem;
+            margin-top: .6rem;
+        }
+
+        code {
+            background: #0b1229;
+            padding: .15rem .35rem;
+            border-radius: 6px;
+            border: 1px solid #1b2646;
+        }
+
+        footer {
+            margin-top: .8rem;
+            color: var(--muted);
+            font-size: .9rem;
+            text-align: center;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="wrap">
+        <header>
+            <div class="pill" id="conn">Connections: 0</div>
+            <div class="pill" id="phase">State: waiting</div>
+        </header>
+
+        <div class="stage">
+            <div class="status" id="status">Waiting for players… (need at least 2)</div>
+            <div class="letter" id="letter">–</div>
+            <div class="timer" id="timer"></div>
+            <button id="tapBtn" class="tap" disabled>Tap “<span id="tapLetter">?</span>”</button>
+            <div class="counts">
+                Your taps this round: <b id="myCount">0</b>
+            </div>
+        </div>
+
+        <footer>Press the matching key on your keyboard or click the button. Server-time is authoritative.</footer>
+    </div>
+
+    <div class="overlay" id="overlay">
+        <div class="card">
+            <div id="resultTitle" class="title">Result</div>
+            <div class="sub">Target letter: <code id="resultLetter">A</code></div>
+            <div class="sub">Your taps: <b id="resultMine">0</b></div>
+            <div class="sub">Winner’s taps: <b id="resultTop">0</b></div>
+            <div class="small">Next round will auto-start when there are at least 2 active connections.</div>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+
+        // clock offset = serverTime - clientNow
+        let clockOffset = 0;
+
+        // State snapshot from server
+        let STATE = {
+            state: "waiting",
+            letter: null,
+            countdownStartAt: null,
+            gameStartAt: null,
+            gameEndAt: null,
+            connections: 0,
+            canPlay: false
+        };
+
+        // local count (for immediate UX). Server is the source of truth.
+        let localCount = 0;
+
+        // DOM
+        const $conn = document.getElementById("conn");
+        const $phase = document.getElementById("phase");
+        const $status = document.getElementById("status");
+        const $letter = document.getElementById("letter");
+        const $timer = document.getElementById("timer");
+        const $tapBtn = document.getElementById("tapBtn");
+        const $tapLetter = document.getElementById("tapLetter");
+        const $myCount = document.getElementById("myCount");
+        const $overlay = document.getElementById("overlay");
+        const $resultTitle = document.getElementById("resultTitle");
+        const $resultLetter = document.getElementById("resultLetter");
+        const $resultMine = document.getElementById("resultMine");
+        const $resultTop = document.getElementById("resultTop");
+
+        socket.on("timeSync", ({ serverTime }) => {
+            clockOffset = serverTime - Date.now();
+        });
+
+        socket.on("population", ({ connections }) => {
+            $conn.textContent = `Connections: ${connections}`;
+        });
+
+        socket.on("state", (s) => {
+            STATE = s;
+            $phase.textContent = `State: ${s.state}`;
+            $conn.textContent = `Connections: ${s.connections}`;
+
+            if (s.state === "waiting") {
+                $status.textContent = "Waiting for players… (need at least 2)";
+                $letter.textContent = "–";
+                $timer.textContent = "";
+                $tapBtn.disabled = true;
+                $tapLetter.textContent = "?";
+            }
+
+            if (s.state === "countdown") {
+                $status.textContent = "Get ready…";
+                $letter.textContent = "–";
+                $tapBtn.disabled = true;
+                $tapLetter.textContent = "?";
+            }
+
+            if (s.state === "running") {
+                localCount = 0;
+                $myCount.textContent = "0";
+                $status.textContent = s.canPlay ? "Go! Tap the letter." : "Round in progress. You’re spectating.";
+                $letter.textContent = s.letter || "–";
+                $tapLetter.textContent = s.letter || "?";
+                $tapBtn.disabled = !s.canPlay;
+            }
+
+            if (s.state === "results") {
+                $status.textContent = "Round finished.";
+                $tapBtn.disabled = true;
+            }
+        });
+
+        socket.on("roundResult", ({ letter, myCount, topCount, didWin }) => {
+            $resultTitle.className = "title " + (didWin ? "win" : "lose");
+            $resultTitle.textContent = didWin ? "You win 🎉" : "You lose";
+            $resultLetter.textContent = letter;
+            $resultMine.textContent = myCount;
+            $resultTop.textContent = topCount;
+            $overlay.style.display = "grid";
+            setTimeout(() => { $overlay.style.display = "none"; }, 4700);
+        });
+
+        // Helpers
+        const msLeft = (deadline) => Math.max(0, deadline - (Date.now() + clockOffset));
+        const fmt = (ms) => {
+            const s = Math.ceil(ms / 1000);
+            return s + "s";
+        };
+
+        // UI ticker for timers
+        setInterval(() => {
+            const s = STATE.state;
+            if (s === "countdown" && STATE.countdownStartAt) {
+                const end = STATE.countdownStartAt + 5000; // mirrors server COUNTDOWN_MS
+                const left = msLeft(end);
+                $timer.textContent = "Starts in " + fmt(left);
+            } else if (s === "running" && STATE.gameEndAt) {
+                const left = msLeft(STATE.gameEndAt);
+                $timer.textContent = "Time left " + fmt(left);
+            } else {
+                $timer.textContent = "";
+            }
+        }, 100);
+
+        // Input: button
+        $tapBtn.addEventListener("click", () => {
+            if (STATE.state !== "running" || !STATE.canPlay || !STATE.letter) return;
+            localCount++;
+            $myCount.textContent = String(localCount);
+            socket.emit("press", { letter: STATE.letter });
+        });
+
+        window.addEventListener("keyup", (e) => {
+            if (STATE.state !== "running" || !STATE.canPlay || !STATE.letter) return;
+
+            const key = (e.key || "").toUpperCase();
+            if (key === STATE.letter) {
+                localCount++;
+                $myCount.textContent = String(localCount);
+                socket.emit("press", { letter: STATE.letter });
+            }
+        });
+
+    </script>
+</body>
+
+</html>
